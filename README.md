@@ -78,7 +78,7 @@ AWS_DBT_Snowflake/
 │
 └── aws_dbt_snowflake_project/         # Main dbt project
     ├── dbt_project.yml                 # dbt project configuration
-    ├── ExampleProfiles.yml             # Snowflake connection profile
+    ├── ci/profiles.yml                 # CI profile (credentials from env vars)
     │
     ├── models/                         # dbt models
     │   ├── sources/
