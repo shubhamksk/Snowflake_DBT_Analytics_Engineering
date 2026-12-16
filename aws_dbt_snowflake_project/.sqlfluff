@@ -1,0 +1,11 @@
+[sqlfluff]
+dialect = snowflake
+templater = jinja
+max_line_length = 200
+# Layout / capitalisation rules are relaxed so CI checks that SQL parses
+# and catches real mistakes, rather than enforcing one formatting style.
+exclude_rules = LT01, LT02, LT05, LT09, LT12, CP01, CP02, CP03, CP04, CP05, AM04, ST06, RF02, RF04, AL01
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+load_macros_from_path = macros

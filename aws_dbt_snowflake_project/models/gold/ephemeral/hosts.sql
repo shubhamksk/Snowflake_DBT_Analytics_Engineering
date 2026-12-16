@@ -16,4 +16,5 @@ WITH hosts AS
     FROM 
         {{ ref('obt') }}
 )
+
 SELECT * FROM hosts

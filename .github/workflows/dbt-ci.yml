@@ -1,0 +1,133 @@
+name: dbt CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "aws_dbt_snowflake_project/**"
+      - ".github/workflows/dbt-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "aws_dbt_snowflake_project/**"
+      - ".github/workflows/dbt-ci.yml"
+  workflow_dispatch:
+
+# One run per branch/PR at a time; a new push cancels the old run.
+concurrency:
+  group: dbt-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DBT_PROJECT_DIR: aws_dbt_snowflake_project
+  DBT_PROFILES_DIR: aws_dbt_snowflake_project/ci
+  DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Static checks: no Snowflake connection needed.
+  # ---------------------------------------------------------------------------
+  lint-and-parse:
+    name: Lint SQL & parse dbt project
+    runs-on: ubuntu-latest
+    env:
+      # dbt parse renders profiles.yml but never connects, so placeholders are enough.
+      SNOWFLAKE_ACCOUNT: placeholder
+      SNOWFLAKE_USER: placeholder
+      SNOWFLAKE_PASSWORD: placeholder
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: aws_dbt_snowflake_project/ci/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r aws_dbt_snowflake_project/ci/requirements.txt
+
+      - name: Lint SQL (SQLFluff)
+        working-directory: ${{ env.DBT_PROJECT_DIR }}
+        run: sqlfluff lint models snapshots tests --format github-annotation-native
+
+      - name: Parse dbt project (refs, Jinja, YAML)
+        run: dbt parse --project-dir "$DBT_PROJECT_DIR" --profiles-dir "$DBT_PROFILES_DIR" --target ci
+
+  # ---------------------------------------------------------------------------
+  # 2. Build & test every model, snapshot and test in an isolated CI schema.
+  #    Runs only when the Snowflake secrets are configured in the repo.
+  # ---------------------------------------------------------------------------
+  build-and-test:
+    name: dbt build in isolated Snowflake schema
+    runs-on: ubuntu-latest
+    needs: lint-and-parse
+    if: github.event_name != 'push'
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+      SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
+      SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+      SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE }}
+      # e.g. CI_PR_12 -> models land in CI_PR_12_BRONZE / _SILVER / _GOLD
+      DBT_CI_SCHEMA: CI_${{ github.event.pull_request.number && format('PR_{0}', github.event.pull_request.number) || format('RUN_{0}', github.run_id) }}
+    steps:
+      - name: Check Snowflake secrets
+        id: secrets
+        run: |
+          if [ -z "$SNOWFLAKE_ACCOUNT" ] || [ -z "$SNOWFLAKE_USER" ] || [ -z "$SNOWFLAKE_PASSWORD" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Snowflake secrets are not set, so the build step is skipped. Add SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER and SNOWFLAKE_PASSWORD under Settings > Secrets and variables > Actions."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Fall back to project defaults for optional secrets.
+          [ -z "$SNOWFLAKE_ROLE" ] && echo "SNOWFLAKE_ROLE=ACCOUNTADMIN" >> "$GITHUB_ENV"
+          [ -z "$SNOWFLAKE_WAREHOUSE" ] && echo "SNOWFLAKE_WAREHOUSE=COMPUTE_WH" >> "$GITHUB_ENV"
+          [ -z "$SNOWFLAKE_DATABASE" ] && echo "SNOWFLAKE_DATABASE=AIRBNB" >> "$GITHUB_ENV"
+          exit 0
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.configured == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.secrets.outputs.configured == 'true'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: aws_dbt_snowflake_project/ci/requirements.txt
+
+      - name: Install dependencies
+        if: steps.secrets.outputs.configured == 'true'
+        run: pip install -r aws_dbt_snowflake_project/ci/requirements.txt
+
+      - name: Check Snowflake connection
+        if: steps.secrets.outputs.configured == 'true'
+        run: dbt debug --project-dir "$DBT_PROJECT_DIR" --profiles-dir "$DBT_PROFILES_DIR" --target ci
+
+      - name: dbt build (models, snapshots, tests)
+        if: steps.secrets.outputs.configured == 'true'
+        run: dbt build --project-dir "$DBT_PROJECT_DIR" --profiles-dir "$DBT_PROFILES_DIR" --target ci --full-refresh
+
+      - name: Upload dbt artifacts
+        if: always() && steps.secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbt-artifacts-${{ env.DBT_CI_SCHEMA }}
+          path: |
+            aws_dbt_snowflake_project/target/run_results.json
+            aws_dbt_snowflake_project/target/manifest.json
+            aws_dbt_snowflake_project/logs/dbt.log
+          if-no-files-found: ignore
+
+      - name: Drop CI schemas
+        if: always() && steps.secrets.outputs.configured == 'true'
+        run: >
+          dbt run-operation drop_ci_schemas
+          --args "{schema_prefix: $DBT_CI_SCHEMA}"
+          --project-dir "$DBT_PROJECT_DIR" --profiles-dir "$DBT_PROFILES_DIR" --target ci
