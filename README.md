@@ -1,5 +1,7 @@
 ## Airbnb End-to-End Data Engineering Project
 
+[![dbt CI](https://github.com/shubhamksk/Snowflake_DBT_Analytics_Engineering/actions/workflows/dbt-ci.yml/badge.svg)](https://github.com/shubhamksk/Snowflake_DBT_Analytics_Engineering/actions/workflows/dbt-ci.yml)
+
 ## Overview
 
 This project implements a complete end-to-end data engineering pipeline for Airbnb data using modern cloud technologies. The solution demonstrates best practices in data warehousing, transformation, and analytics using **Snowflake**, **dbt (Data Build Tool)**, and **AWS**.
@@ -239,6 +241,41 @@ AWS_DBT_Snowflake/
    ```bash
    dbt build  # Runs models, tests, and snapshots
    ```
+
+## 🔁 CI/CD (GitHub Actions)
+
+Every pull request to `main` runs [`.github/workflows/dbt-ci.yml`](.github/workflows/dbt-ci.yml):
+
+| Stage | What it does | Needs Snowflake? |
+| --- | --- | --- |
+| **Lint** | SQLFluff (Snowflake dialect) checks every model, snapshot and test; problems show inline on the PR | No |
+| **Parse** | `dbt parse` validates refs, sources, Jinja macros and YAML | No |
+| **Build & test** | `dbt debug` → `dbt build --full-refresh` runs all models, snapshots and tests | Yes |
+| **Cleanup** | `drop_ci_schemas` macro drops every schema the run created, pass or fail | Yes |
+
+**Isolated CI schemas.** With the `ci` target, `generate_schema_name` prefixes each layer with the PR number (`CI_PR_12_BRONZE`, `CI_PR_12_SILVER`, `CI_PR_12_GOLD`), so pull-request builds never touch the real `BRONZE` / `SILVER` / `GOLD` tables. Gold models use `ref()` instead of hardcoded table names, so the whole DAG builds inside the CI schemas.
+
+**Setup.** Add these under *Settings → Secrets and variables → Actions*:
+
+| Secret | Required | Default |
+| --- | --- | --- |
+| `SNOWFLAKE_ACCOUNT` | Yes | — |
+| `SNOWFLAKE_USER` | Yes | — |
+| `SNOWFLAKE_PASSWORD` | Yes | — |
+| `SNOWFLAKE_ROLE` | No | `ACCOUNTADMIN` |
+| `SNOWFLAKE_WAREHOUSE` | No | `COMPUTE_WH` |
+| `SNOWFLAKE_DATABASE` | No | `AIRBNB` |
+
+Until the secrets are added, lint and parse still run and the build stage is skipped with a notice. The CI profile (`aws_dbt_snowflake_project/ci/profiles.yml`) reads everything from environment variables, so no credentials live in the repo.
+
+**Run the same checks locally:**
+
+```bash
+pip install -r aws_dbt_snowflake_project/ci/requirements.txt
+cd aws_dbt_snowflake_project
+sqlfluff lint models snapshots tests
+dbt parse --profiles-dir ci --target ci
+```
 
 ## Key Features
 

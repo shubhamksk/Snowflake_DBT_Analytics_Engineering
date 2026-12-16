@@ -17,4 +17,5 @@ WITH listings AS
     FROM 
         {{ ref('obt') }}
 )
+
 SELECT * FROM listings

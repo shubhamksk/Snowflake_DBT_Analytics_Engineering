@@ -14,4 +14,5 @@ WITH bookings AS
     FROM 
         {{ ref('obt') }}
 )
+
 SELECT * FROM bookings
